@@ -1,151 +1,128 @@
 import streamlit as st
 import pandas as pd
-import math
-from pathlib import Path
+import numpy as np
+import networkx as nx
+import matplotlib.pyplot as plt
 
-# Set the title and favicon that appear in the Browser's tab bar.
-st.set_page_config(
-    page_title='GDP dashboard',
-    page_icon=':earth_americas:', # This is an emoji shortcode. Could be a URL too.
-)
+# --- Configuración de la página ---
+st.set_page_config(page_title="TEO App", layout="wide")
 
-# -----------------------------------------------------------------------------
-# Declare some useful functions.
+# --- Funciones Matemáticas ---
+def max_min_composition(matrix1, matrix2):
+    rows1, cols1 = matrix1.shape
+    rows2, cols2 = matrix2.shape
+    if cols1 != rows2:
+        return None
+    result_matrix = np.zeros((rows1, cols2))
+    for i in range(rows1):
+        for k in range(cols2):
+            max_val = 0
+            for j in range(cols1):
+                min_val = min(matrix1[i, j], matrix2[j, k])
+                if min_val > max_val:
+                    max_val = min_val
+            result_matrix[i, k] = max_val
+    return result_matrix
 
-@st.cache_data
-def get_gdp_data():
-    """Grab GDP data from a CSV file.
+def subtract_matrices(matrix_m2, matrix_m1):
+    return np.maximum(0, matrix_m2 - matrix_m1)
 
-    This uses caching to avoid having to read the file every time. If we were
-    reading from an HTTP endpoint instead of a file, it's a good idea to set
-    a maximum age to the cache with the TTL argument: @st.cache_data(ttl='1d')
-    """
+# --- Funciones de Visualización ---
+def draw_incidence_graph(matrix, source_labels, target_labels, title):
+    G = nx.DiGraph()
+    source_nodes = [f"S_{label}" for label in source_labels]
+    target_nodes = [f"T_{label}" for label in target_labels]
+    
+    G.add_nodes_from(source_nodes, bipartite=0)
+    G.add_nodes_from(target_nodes, bipartite=1)
+    
+    pos = {}
+    pos.update((node, (1, -i)) for i, node in enumerate(source_nodes))
+    pos.update((node, (2.5, -i)) for i, node in enumerate(target_nodes))
+    
+    edge_labels = {}
+    for i, s_label in enumerate(source_labels):
+        s_node = source_nodes[i]
+        for j, t_label in enumerate(target_labels):
+            t_node = target_nodes[j]
+            weight = matrix[i, j]
+            if weight > 0:
+                G.add_edge(s_node, t_node, weight=weight)
+                edge_labels[(s_node, t_node)] = f"{weight:.2f}"
+                
+    fig, ax = plt.subplots(figsize=(8, 6))
+    nx.draw_networkx_nodes(G, pos, nodelist=source_nodes, node_color='skyblue', node_size=1000, ax=ax)
+    nx.draw_networkx_nodes(G, pos, nodelist=target_nodes, node_color='lightgreen', node_size=1000, ax=ax)
+    
+    labels = {node: node.split('_')[1] for node in G.nodes()}
+    nx.draw_networkx_labels(G, pos, labels=labels, font_size=9, ax=ax)
+    nx.draw_networkx_edges(G, pos, arrowstyle='->', arrowsize=15, ax=ax)
+    nx.draw_networkx_edge_labels(G, pos, edge_labels=edge_labels, font_color='red', font_size=8, ax=ax)
+    
+    plt.title(title)
+    plt.axis('off')
+    return fig
 
-    # Instead of a CSV on disk, you could read from an HTTP endpoint here too.
-    DATA_FILENAME = Path(__file__).parent/'data/gdp_data.csv'
-    raw_gdp_df = pd.read_csv(DATA_FILENAME)
+# --- Interfaz de Usuario (UI) ---
+st.title("Teoría de los Efectos Olvidados (TEO)")
+st.markdown("Plataforma interactiva para el análisis de incidencias indirectas.")
 
-    MIN_YEAR = 1960
-    MAX_YEAR = 2022
+modo = st.radio("Seleccione el tipo de análisis:", ["1. Matriz Cuadrada (Auto-incidencia)", "2. Dos Matrices (A -> B -> C)"])
 
-    # The data above has columns like:
-    # - Country Name
-    # - Country Code
-    # - [Stuff I don't care about]
-    # - GDP for 1960
-    # - GDP for 1961
-    # - GDP for 1962
-    # - ...
-    # - GDP for 2022
-    #
-    # ...but I want this instead:
-    # - Country Name
-    # - Country Code
-    # - Year
-    # - GDP
-    #
-    # So let's pivot all those year-columns into two: Year and GDP
-    gdp_df = raw_gdp_df.melt(
-        ['Country Code'],
-        [str(x) for x in range(MIN_YEAR, MAX_YEAR + 1)],
-        'Year',
-        'GDP',
-    )
+if "1. Matriz Cuadrada" in modo:
+    st.header("Análisis de Matriz Única")
+    archivo_m1 = st.file_uploader("Suba su matriz CSV (A -> A)", type=['csv'])
+    
+    if archivo_m1:
+        df = pd.read_csv(archivo_m1, index_col=0)
+        st.write("### Matriz Original (M1)")
+        st.dataframe(df)
+        
+        if st.button("Calcular Efectos Olvidados"):
+            matriz_np = df.values
+            etiquetas = list(df.index)
+            
+            # Cálculos
+            m2 = max_min_composition(matriz_np, matriz_np)
+            efectos = subtract_matrices(m2, matriz_np)
+            
+            # Resultados M2
+            st.write("### Matriz de Segundo Orden (M2)")
+            df_m2 = pd.DataFrame(m2, index=etiquetas, columns=etiquetas)
+            st.dataframe(df_m2)
+            st.pyplot(draw_incidence_graph(m2, etiquetas, etiquetas, "Red de 2do Orden"))
+            
+            # Resultados Efectos Olvidados
+            st.write("### Matriz de Efectos Olvidados (M2 - M1)")
+            df_efectos = pd.DataFrame(efectos, index=etiquetas, columns=etiquetas)
+            st.dataframe(df_efectos)
+            
+            # Modo Inspector Integrado
+            st.divider()
+            st.subheader("Modo Inspector")
+            elemento = st.selectbox("Seleccione un elemento para inspeccionar sus efectos olvidados (Causa ->):", etiquetas)
+            if elemento:
+                st.write(df_efectos.loc[elemento][df_efectos.loc[elemento] > 0].sort_values(ascending=False))
 
-    # Convert years from string to integers
-    gdp_df['Year'] = pd.to_numeric(gdp_df['Year'])
-
-    return gdp_df
-
-gdp_df = get_gdp_data()
-
-# -----------------------------------------------------------------------------
-# Draw the actual page
-
-# Set the title that appears at the top of the page.
-'''
-# :earth_americas: GDP dashboard
-
-Browse GDP data from the [World Bank Open Data](https://data.worldbank.org/) website. As you'll
-notice, the data only goes to 2022 right now, and datapoints for certain years are often missing.
-But it's otherwise a great (and did I mention _free_?) source of data.
-'''
-
-# Add some spacing
-''
-''
-
-min_value = gdp_df['Year'].min()
-max_value = gdp_df['Year'].max()
-
-from_year, to_year = st.slider(
-    'Which years are you interested in?',
-    min_value=min_value,
-    max_value=max_value,
-    value=[min_value, max_value])
-
-countries = gdp_df['Country Code'].unique()
-
-if not len(countries):
-    st.warning("Select at least one country")
-
-selected_countries = st.multiselect(
-    'Which countries would you like to view?',
-    countries,
-    ['DEU', 'FRA', 'GBR', 'BRA', 'MEX', 'JPN'])
-
-''
-''
-''
-
-# Filter the data
-filtered_gdp_df = gdp_df[
-    (gdp_df['Country Code'].isin(selected_countries))
-    & (gdp_df['Year'] <= to_year)
-    & (from_year <= gdp_df['Year'])
-]
-
-st.header('GDP over time', divider='gray')
-
-''
-
-st.line_chart(
-    filtered_gdp_df,
-    x='Year',
-    y='GDP',
-    color='Country Code',
-)
-
-''
-''
-
-
-first_year = gdp_df[gdp_df['Year'] == from_year]
-last_year = gdp_df[gdp_df['Year'] == to_year]
-
-st.header(f'GDP in {to_year}', divider='gray')
-
-''
-
-cols = st.columns(4)
-
-for i, country in enumerate(selected_countries):
-    col = cols[i % len(cols)]
-
-    with col:
-        first_gdp = first_year[first_year['Country Code'] == country]['GDP'].iat[0] / 1000000000
-        last_gdp = last_year[last_year['Country Code'] == country]['GDP'].iat[0] / 1000000000
-
-        if math.isnan(first_gdp):
-            growth = 'n/a'
-            delta_color = 'off'
-        else:
-            growth = f'{last_gdp / first_gdp:,.2f}x'
-            delta_color = 'normal'
-
-        st.metric(
-            label=f'{country} GDP',
-            value=f'{last_gdp:,.0f}B',
-            delta=growth,
-            delta_color=delta_color
-        )
+elif "2. Dos Matrices" in modo:
+    st.header("Análisis Encadenado")
+    col1, col2 = st.columns(2)
+    with col1:
+        archivo_m1 = st.file_uploader("Sube Matriz 1 (A -> B)", type=['csv'])
+    with col2:
+        archivo_m2 = st.file_uploader("Sube Matriz 2 (B -> C)", type=['csv'])
+        
+    if archivo_m1 and archivo_m2:
+        df1 = pd.read_csv(archivo_m1, index_col=0)
+        df2 = pd.read_csv(archivo_m2, index_col=0)
+        
+        st.write("Matrices cargadas correctamente. Verifique que las dimensiones internas coincidan.")
+        if st.button("Calcular Composición (A -> C)"):
+            resultado = max_min_composition(df1.values, df2.values)
+            if resultado is not None:
+                df_res = pd.DataFrame(resultado, index=df1.index, columns=df2.columns)
+                st.write("### Matriz Resultante")
+                st.dataframe(df_res)
+                st.pyplot(draw_incidence_graph(resultado, list(df1.index), list(df2.columns), "Red Resultante"))
+            else:
+                st.error("Las dimensiones de las matrices no son compatibles.")
